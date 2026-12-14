@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公差疊加分析 Tolerance Stack-Up</title>
+<style>
+:root{--bg:#0f141b;--card:#1a222e;--card2:#212c3b;--ink:#e8eef5;--mut:#9db0c3;--acc:#f0a832;--acc2:#3ec6b8;--bad:#f06464;--line:#31415560;--radius:14px}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 8px;max-width:1080px;margin:auto}h1{margin:0;font-size:1.65rem}h1 small{display:block;font-size:.85rem;color:var(--acc);letter-spacing:.12em;font-weight:600}
+.sub{color:var(--mut);margin:.4em 0 0}main{max-width:1080px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px}
+h2{margin:0 0 10px;font-size:1.05rem}h2 .tag{font-size:.72rem;color:var(--bg);background:var(--acc);border-radius:99px;padding:2px 8px;vertical-align:2px;margin-left:6px}
+.grid{display:grid;gap:10px}.g2{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}
+.stat{background:var(--card2);border-radius:10px;padding:10px 12px}.stat b{display:block;font-size:1.25rem;color:var(--acc2);font-variant-numeric:tabular-nums}.stat span{color:var(--mut);font-size:.8rem}
+label{font-size:.82rem;color:var(--mut);display:grid;gap:4px}input,select,button{font:inherit;color:var(--ink);background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0}
+button{background:var(--acc);color:#1a1206;font-weight:700;border:0;cursor:pointer;padding:9px 16px}button.ghost{background:var(--card2);color:var(--ink);border:1px solid var(--line);font-weight:600}
+button:active{transform:translateY(1px)}input[type=range]{padding:0;accent-color:var(--acc)}
+.tblwrap{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.88rem;font-variant-numeric:tabular-nums}
+th,td{padding:6px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--mut);font-weight:600}td:first-child,th:first-child{text-align:left}
+td input{width:76px;padding:5px 6px}td input.name{width:104px}td select{padding:5px}
+.bar{height:12px;background:var(--card2);border-radius:99px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--acc),var(--bad))}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.row>*{flex:1 1 130px}.row button{flex:0 1 auto}
+canvas{width:100%;height:auto;display:block;background:var(--card2);border-radius:10px}
+.note{color:var(--mut);font-size:.85rem}.warn{color:var(--bad);font-weight:600}.ok{color:var(--acc2);font-weight:600}
+footer{max-width:1080px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.8rem}
+.eq{font-family:ui-monospace,monospace;background:var(--card2);border-radius:8px;padding:8px 12px;font-size:.85rem;overflow-x:auto;white-space:nowrap}
+@media(min-width:760px){.cols{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<header>
+<h1><small>TOLERANCE STACK-UP</small>公差疊加分析</h1>
+<p class="sub">一維尺寸鏈的最壞情況（Worst-Case）、統計疊加（RSS）與蒙地卡羅模擬，含非正態分佈、敏感度／貢獻度分析與 GD&amp;T 額外公差（bonus tolerance）。</p>
+</header>
+<main>
+<section class="card">
+<h2>尺寸鏈<span class="tag">可編輯</span></h2>
+<div class="row" style="margin-bottom:10px">
+<label>範例<select id="preset">
+<option value="gap">軸—殼體間隙（5 件）</option>
+<option value="gear">齒輪箱中心距（4 件）</option>
+<option value="pcb">PCB 堆疊高度（6 件）</option>
+</select></label>
+<button class="ghost" id="addBtn" type="button">＋ 新增零件</button>
+</div>
+<div class="tblwrap"><table id="compTable">
+<thead><tr><th>零件</th><th>方向</th><th>名義值</th><th>+上偏差</th><th>−下偏差</th><th>分佈</th><th>σ</th><th>貢獻度</th><th></th></tr></thead>
+<tbody id="compBody"></tbody></table></div>
+<p class="note">方向 +1 表示該尺寸使封閉環（間隙）變大，−1 使其變小。正態分佈假設公差帶 = ±3σ（C<sub>p</sub>=1）；均勻分佈 σ = t/√3（治具／刀具磨耗的典型近似）；三角分佈 σ = t/√6（手工作業、兩端較少見）。非對稱公差以中點偏移名義值、半寬 t=(上+下)/2 計算。</p>
+<div class="grid g2">
+<label>規格下限 LSL<input id="lsl" type="number" step="0.01" value="0.05"></label>
+<label>規格上限 USL<input id="usl" type="number" step="0.01" value="0.85"></label>
+</div>
+</section>
+
+<section class="card">
+<h2>解析結果</h2>
+<div class="grid g4" id="stats"></div>
+<p class="eq">WC: μ ± Σ|tᵢ|　·　RSS: μ ± √(Σtᵢ²)　·　σ<sub>總</sub> = √(Σσᵢ²)　·　貢獻度ᵢ = σᵢ²/Σσ²</p>
+<div id="verdict" class="note"></div>
+</section>
+
+<section class="card">
+<h2>蒙地卡羅模擬<span class="tag">Monte Carlo</span></h2>
+<div class="row">
+<label>樣本數 <span id="nVal">20000</span><input id="nSamples" type="range" min="1000" max="100000" step="1000" value="20000"></label>
+<label>隨機種子<input id="seed" type="number" value="42"></label>
+<button id="runMc" type="button">執行模擬</button>
+</div>
+<div class="grid g4" id="mcStats" style="margin-top:12px"></div>
+<canvas id="hist" width="920" height="320" style="margin-top:12px"></canvas>
+<p class="note">直方圖：封閉環分佈，紅線為 LSL/USL。非正態零件（均勻／三角）疊加後依中央極限定理趨近常態，但零件少時尾部形狀與常態近似明顯不同——這正是蒙地卡羅比 RSS 更誠實之處。</p>
+</section>
+
+<section class="card">
+<h2>GD&amp;T 額外公差（Bonus Tolerance）</h2>
+<p class="note">採 MMC（最大材料狀態）修飾符時，實際配合尺寸偏離 MMC 的量可全額加到位置度公差上。孔：MMC = 最小孔徑；軸：MMC = 最大軸徑。</p>
+<div class="grid g2">
+<label>特徵類型<select id="gdtType"><option value="hole">孔 Hole</option><option value="shaft">軸 Shaft</option></select></label>
+<label>圖面位置度公差 Ø<input id="gdtTol" type="number" step="0.01" value="0.10"></label>
+<label>MMC 尺寸<input id="gdtMmc" type="number" step="0.01" value="10.00"></label>
+<label>LMC 尺寸<input id="gdtLmc" type="number" step="0.01" value="10.20"></label>
+<label>實際配合尺寸<input id="gdtActual" type="number" step="0.01" value="10.12"></label>
+</div>
+<div class="grid g4" id="gdtStats" style="margin-top:12px"></div>
+<p class="note" id="gdtNote"></p>
+</section>
+
+<section class="card">
+<h2>怎麼讀這些數字</h2>
+<p class="note"><b>最壞情況</b>保證 100% 組裝，但公差成本最高——每個零件都同時在極端值的機率微乎其微。<b>RSS</b> 假設各零件獨立、置中，給出統計上合理的公差，但若製程有系統性偏移（刀具磨耗、熱膨脹）RSS 會低估風險。<b>貢獻度</b>告訴你先收緊哪個零件最划算：貢獻 70% 的零件公差減半，總 σ 約降 40%；貢獻 2% 的零件再怎麼收緊也幾乎沒用。實務常採混合策略：關鍵安全尺寸用 WC，一般尺寸用 RSS 並以蒙地卡羅驗證良率（ppm）。</p>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途之教學模型，計算結果僅供學習公差分析概念，不構成工程設計、製造或品質判定之依據；實際產品請依正式圖面、GD&amp;T 標準（ASME Y14.5 / ISO GPS）與量測數據判定。</footer>
+
+<script>
+"use strict";
+/* ---------- math core ---------- */
+function mulberry32(seed){let a=seed>>>0;return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
+function normCdf(z){ // Abramowitz-Stegun 26.2.17 via erf approx
+  const s=z<0?-1:1,x=Math.abs(z)/Math.SQRT2;
+  const t=1/(1+0.3275911*x);
+  const y=1-((((1.061405429*t-1.453152027)*t+1.421413741)*t-0.284496736)*t+0.254829592)*t*Math.exp(-x*x);
+  return 0.5*(1+s*y);
+}
+/* component: {name,dir(+1/-1),nominal,plus,minus,dist:'normal'|'uniform'|'triangular'} plus/minus >=0 */
+function compParams(c){
+  const mid=c.nominal+(c.plus-c.minus)/2;        // shifted centre for asymmetric tol
+  const half=(c.plus+c.minus)/2;                  // half tolerance band
+  let sigma;
+  if(c.dist==="uniform")sigma=half/Math.sqrt(3);
+  else if(c.dist==="triangular")sigma=half/Math.sqrt(6);
+  else sigma=half/3;                              // normal: band = ±3σ (Cp=1)
+  return{mid,half,sigma};
+}
+function analyze(comps,lsl,usl){
+  let mu=0,wcHigh=0,wcLow=0,rssSq=0,varSum=0;
+  const parts=comps.map(c=>{
+    const p=compParams(c);
+    mu+=c.dir*p.mid;
+    // worst-case extremes from nominal (mid shift already in mu; don't double-count)
+    if(c.dir>0){wcHigh+=c.nominal+c.plus;wcLow+=c.nominal-c.minus;}
+    else{wcHigh+=-(c.nominal-c.minus);wcLow+=-(c.nominal+c.plus);}
+    rssSq+=p.half*p.half; varSum+=p.sigma*p.sigma;
+    return{...c,...p};
+  });
+  const sigma=Math.sqrt(varSum), rssHalf=Math.sqrt(rssSq);
+  parts.forEach(p=>{p.contribution=varSum>0?p.sigma*p.sigma/varSum:0;
+                    p.sensitivity=sigma>0?p.dir*p.sigma/sigma:0;});
+  let yieldEst=null,ppm=null;
+  if(lsl!=null&&usl!=null&&sigma>0){
+    yieldEst=normCdf((usl-mu)/sigma)-normCdf((lsl-mu)/sigma);
+    ppm=(1-yieldEst)*1e6;
+  }
+  return{mu,wcLow,wcHigh,wcHalf:(wcHigh-wcLow)/2,
+         rssLow:mu-rssHalf,rssHigh:mu+rssHalf,rssHalf,sigma,
+         parts,yieldEst,ppm,
+         cpk:(lsl!=null&&usl!=null&&sigma>0)?Math.min(usl-mu,mu-lsl)/(3*sigma):null};
+}
+function sampleComp(c,rng,gauss){
+  const p=compParams(c);let dev;
+  if(c.dist==="uniform")dev=(rng()*2-1)*p.half;
+  else if(c.dist==="triangular")dev=(rng()+rng()-1)*p.half;
+  else dev=gauss()*p.sigma;
+  return c.dir*(p.mid+dev);
+}
+function monteCarlo(comps,n,seed,lsl,usl){
+  const rng=mulberry32(seed);
+  let spare=null;
+  const gauss=()=>{if(spare!==null){const v=spare;spare=null;return v;}
+    let u=0,v=0,s=0;do{u=rng()*2-1;v=rng()*2-1;s=u*u+v*v;}while(s>=1||s===0);
+    const m=Math.sqrt(-2*Math.log(s)/s);spare=v*m;return u*m;};
+  const xs=new Float64Array(n);let sum=0,min=Infinity,max=-Infinity,pass=0;
+  for(let i=0;i<n;i++){let g=0;for(const c of comps)g+=sampleComp(c,rng,gauss);
+    xs[i]=g;sum+=g;if(g<min)min=g;if(g>max)max=g;
+    if(lsl!=null&&usl!=null&&g>=lsl&&g<=usl)pass++;}
+  const mean=sum/n;let ss=0;for(let i=0;i<n;i++)ss+=(xs[i]-mean)**2;
+  const sd=Math.sqrt(ss/(n-1));
+  const sorted=Float64Array.from(xs).sort();
+  const pct=q=>sorted[Math.min(n-1,Math.max(0,Math.floor(q*n)))];
+  return{n,mean,sd,min,max,p01:pct(0.001),p99:pct(0.999),median:pct(0.5),
+         yieldEst:(lsl!=null&&usl!=null)?pass/n:null,
+         ppm:(lsl!=null&&usl!=null)?(1-pass/n)*1e6:null,samples:xs};
+}
+/* GD&T bonus: departure of actual mating size from MMC, capped by size tol (LMC-MMC span) */
+function bonusTolerance(type,statedTol,mmc,lmc,actual){
+  const sizeTol=Math.abs(lmc-mmc);
+  let raw = type==="hole" ? actual-mmc : mmc-actual;
+  const bonus=Math.max(0,Math.min(raw,sizeTol));
+  return{bonus,total:statedTol+bonus,sizeTol,
+         virtualCondition: type==="hole"? mmc-statedTol : mmc+statedTol,
+         inSpec: raw>=-1e-12 && raw<=sizeTol+1e-12};
+}
+window.__app={analyze,monteCarlo,bonusTolerance,normCdf,compParams,mulberry32};
+
+/* ---------- UI ---------- */
+const PRESETS={
+ gap:[["殼體內寬",1,50.00,0.10,0.10,"normal"],["軸承寬",-1,17.00,0.05,0.05,"normal"],
+      ["軸肩長",-1,32.00,0.08,0.08,"normal"],["墊片",-1,0.55,0.03,0.03,"uniform"],
+      ["卡簧槽位置",-1,0.00,0.04,0.04,"triangular"]],
+ gear:[["箱體中心距",1,120.00,0.06,0.06,"normal"],["齒輪1節圓半徑",-1,45.00,0.04,0.04,"normal"],
+       ["齒輪2節圓半徑",-1,74.85,0.05,0.05,"normal"],["軸承游隙",-1,0.00,0.03,0.01,"uniform"]],
+ pcb:[["底殼高度",1,12.00,0.15,0.15,"normal"],["PCB 厚度",-1,1.60,0.16,0.16,"normal"],
+      ["銅柱",-1,6.00,0.05,0.05,"normal"],["晶片封裝",-1,1.20,0.10,0.10,"triangular"],
+      ["散熱片",-1,2.50,0.08,0.08,"normal"],["導熱墊",-1,0.50,0.10,0.05,"uniform"]]
+};
+const SPEC={gap:[0.05,0.85],gear:[0.00,0.30],pcb:[0.00,0.60]};
+let comps=[];
+const $=id=>document.getElementById(id);
+const fmt=(v,d=4)=>Number.isFinite(v)?v.toFixed(d):"—";
+function loadPreset(key){
+  comps=PRESETS[key].map(a=>({name:a[0],dir:a[1],nominal:a[2],plus:a[3],minus:a[4],dist:a[5]}));
+  $("lsl").value=SPEC[key][0];$("usl").value=SPEC[key][1];
+  renderTable();update();
+}
+function renderTable(){
+  $("compBody").innerHTML=comps.map((c,i)=>`<tr>
+   <td><input class="name" data-i="${i}" data-k="name" value="${c.name}"></td>
+   <td><select data-i="${i}" data-k="dir"><option value="1" ${c.dir>0?"selected":""}>+1</option><option value="-1" ${c.dir<0?"selected":""}>−1</option></select></td>
+   <td><input type="number" step="0.01" data-i="${i}" data-k="nominal" value="${c.nominal}"></td>
+   <td><input type="number" step="0.01" min="0" data-i="${i}" data-k="plus" value="${c.plus}"></td>
+   <td><input type="number" step="0.01" min="0" data-i="${i}" data-k="minus" value="${c.minus}"></td>
+   <td><select data-i="${i}" data-k="dist">
+     <option value="normal" ${c.dist==="normal"?"selected":""}>正態</option>
+     <option value="uniform" ${c.dist==="uniform"?"selected":""}>均勻</option>
+     <option value="triangular" ${c.dist==="triangular"?"selected":""}>三角</option></select></td>
+   <td data-sigma="${i}">—</td>
+   <td><div class="bar"><i data-bar="${i}" style="width:0%"></i></div><span data-contrib="${i}"></span></td>
+   <td><button class="ghost" data-del="${i}" type="button" aria-label="刪除">✕</button></td></tr>`).join("");
+  $("compBody").querySelectorAll("input,select").forEach(el=>{
+    el.addEventListener("input",()=>{
+      const i=+el.dataset.i,k=el.dataset.k;
+      comps[i][k]= k==="name"?el.value : k==="dist"?el.value : parseFloat(el.value)||0;
+      if(k==="dir")comps[i].dir=+el.value;
+      update();
+    });
+  });
+  $("compBody").querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>{
+    if(comps.length>1){comps.splice(+b.dataset.del,1);renderTable();update();}
+  }));
+}
+function stat(label,value){return `<div class="stat"><b>${value}</b><span>${label}</span></div>`;}
+function update(){
+  const lsl=parseFloat($("lsl").value),usl=parseFloat($("usl").value);
+  const r=analyze(comps,lsl,usl);
+  r.parts.forEach((p,i)=>{
+    const s=document.querySelector(`[data-sigma="${i}"]`);if(s)s.textContent=fmt(p.sigma);
+    const b=document.querySelector(`[data-bar="${i}"]`);if(b)b.style.width=(p.contribution*100).toFixed(1)+"%";
+    const c=document.querySelector(`[data-contrib="${i}"]`);if(c)c.textContent=" "+(p.contribution*100).toFixed(1)+"%";
+  });
+  $("stats").innerHTML=
+    stat("封閉環名義 μ",fmt(r.mu))+
+    stat("最壞情況範圍",fmt(r.wcLow,3)+" ~ "+fmt(r.wcHigh,3))+
+    stat("RSS 範圍 (±√Σt²)",fmt(r.rssLow,3)+" ~ "+fmt(r.rssHigh,3))+
+    stat("總 σ",fmt(r.sigma))+
+    stat("常態近似良率",r.yieldEst!=null?(r.yieldEst*100).toFixed(3)+"%":"—")+
+    stat("不良 ppm（常態近似）",r.ppm!=null?fmt(r.ppm,1):"—")+
+    stat("Cpk（對規格）",r.cpk!=null?fmt(r.cpk,2):"—")+
+    stat("WC 是否保證合格",(r.wcLow>=lsl&&r.wcHigh<=usl)?"是 ✓":"否 ✗");
+  const top=r.parts.reduce((a,p)=>p.contribution>(a?a.contribution:-1)?p:a,null);
+  $("verdict").innerHTML=
+    (r.wcLow>=lsl&&r.wcHigh<=usl
+      ?'<span class="ok">最壞情況仍在規格內：100% 保證組裝。</span>'
+      :'<span class="warn">最壞情況超出規格：靠統計疊加才合格，需確認製程置中與獨立性。</span>')+
+    (top?` 貢獻度最高的是「${top.name}」（${(top.contribution*100).toFixed(1)}%），優先收緊它最有效。`:"");
+  updateGdt();
+}
+function drawHist(mc,lsl,usl){
+  const cv=$("hist");let ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+  if(!ctx)return;
+  const W=cv.width,H=cv.height,pad=44;ctx.clearRect(0,0,W,H);
+  const bins=48,lo=mc.min,hi=mc.max,span=(hi-lo)||1;
+  const counts=new Array(bins).fill(0);
+  for(const x of mc.samples)counts[Math.min(bins-1,Math.floor((x-lo)/span*bins))]++;
+  const maxC=Math.max(...counts);
+  const X=v=>pad+(v-lo)/span*(W-2*pad);
+  ctx.fillStyle="#3ec6b8";
+  counts.forEach((c,i)=>{const h=c/maxC*(H-70);ctx.fillRect(X(lo+i*span/bins)+1,H-40-h,(W-2*pad)/bins-2,h);});
+  ctx.strokeStyle="#f06464";ctx.lineWidth=2;ctx.setLineDash([6,4]);
+  [lsl,usl].forEach(v=>{if(v>=lo&&v<=hi){ctx.beginPath();ctx.moveTo(X(v),18);ctx.lineTo(X(v),H-40);ctx.stroke();}});
+  ctx.setLineDash([]);ctx.fillStyle="#9db0c3";ctx.font="13px system-ui";ctx.textAlign="center";
+  ctx.fillText(fmt(lo,3),X(lo),H-18);ctx.fillText("μ="+fmt(mc.mean,3),X(mc.mean),H-18);ctx.fillText(fmt(hi,3),X(hi),H-18);
+  ctx.fillStyle="#f06464";ctx.fillText("LSL",X(lsl),14);ctx.fillText("USL",X(usl),14);
+}
+function runMc(){
+  const lsl=parseFloat($("lsl").value),usl=parseFloat($("usl").value);
+  const n=+$("nSamples").value,seed=parseInt($("seed").value)||0;
+  const mc=monteCarlo(comps,n,seed,lsl,usl);
+  const r=analyze(comps,lsl,usl);
+  $("mcStats").innerHTML=
+    stat("MC 平均",fmt(mc.mean))+stat("MC σ",fmt(mc.sd))+
+    stat("解析 σ（對照）",fmt(r.sigma))+
+    stat("MC 良率",mc.yieldEst!=null?(mc.yieldEst*100).toFixed(3)+"%":"—")+
+    stat("MC ppm",mc.ppm!=null?fmt(mc.ppm,1):"—")+
+    stat("P0.1% ~ P99.9%",fmt(mc.p01,3)+" ~ "+fmt(mc.p99,3))+
+    stat("最小 ~ 最大",fmt(mc.min,3)+" ~ "+fmt(mc.max,3))+
+    stat("樣本數",mc.n.toLocaleString());
+  drawHist(mc,lsl,usl);
+}
+function updateGdt(){
+  const type=$("gdtType").value;
+  const r=bonusTolerance(type,parseFloat($("gdtTol").value)||0,
+    parseFloat($("gdtMmc").value)||0,parseFloat($("gdtLmc").value)||0,
+    parseFloat($("gdtActual").value)||0);
+  $("gdtStats").innerHTML=
+    stat("額外公差 bonus","Ø"+fmt(r.bonus,3))+
+    stat("允許位置度總和","Ø"+fmt(r.total,3))+
+    stat("尺寸公差帶",fmt(r.sizeTol,3))+
+    stat("虛擬狀態 VC","Ø"+fmt(r.virtualCondition,3));
+  $("gdtNote").innerHTML=r.inSpec
+    ?"實際配合尺寸在尺寸公差帶內，bonus 全額可用；檢具以虛擬狀態（VC）尺寸設計即可保證組裝。"
+    :'<span class="warn">實際配合尺寸超出尺寸公差帶（或越過 MMC），零件本身即不合格，bonus 不適用。</span>';
+}
+$("preset").addEventListener("change",e=>loadPreset(e.target.value));
+$("addBtn").addEventListener("click",()=>{comps.push({name:"新零件",dir:-1,nominal:1,plus:0.05,minus:0.05,dist:"normal"});renderTable();update();});
+$("lsl").addEventListener("input",update);$("usl").addEventListener("input",update);
+$("nSamples").addEventListener("input",e=>$("nVal").textContent=(+e.target.value).toLocaleString());
+$("runMc").addEventListener("click",runMc);
+["gdtType","gdtTol","gdtMmc","gdtLmc","gdtActual"].forEach(id=>$(id).addEventListener("input",updateGdt));
+loadPreset("gap");runMc();
+</script>
+</body>
+</html>
